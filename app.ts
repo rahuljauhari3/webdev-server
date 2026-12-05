@@ -5,9 +5,11 @@ import session from "express-session";
 import { randomBytes } from "node:crypto";
 import Lab5 from "./Lab5";
 import Kambaz from "./Kambaz/routes";
-import { createDatabase } from "./Kambaz/Database";
+import Lab6 from "./Lab6";
+import MongoStore from "connect-mongo";
+import { connectionString } from "./database";
 import { HttpError } from "./http";
-export function createApp() {
+export function createApp(store?: session.Store) {
   const app = express();
   const production = process.env.SERVER_ENV === "production";
   const origins = (process.env.CLIENT_URL ?? "http://localhost:3000")
@@ -17,6 +19,7 @@ export function createApp() {
   app.use(cors({ origin: origins, credentials: true }));
   app.use(
     session({
+      store: store ?? MongoStore.create({ mongoUrl: connectionString() }),
       secret: process.env.SESSION_SECRET || randomBytes(32).toString("hex"),
       resave: false,
       saveUninitialized: false,
@@ -36,7 +39,8 @@ export function createApp() {
     res.send("Life is good!");
   });
   Lab5(app);
-  Kambaz(app, createDatabase());
+  Lab6(app);
+  Kambaz(app);
   app.use((_req, res) => {
     res.status(404).json({ message: "Route not found" });
   });
@@ -44,14 +48,21 @@ export function createApp() {
     const status =
       error instanceof HttpError
         ? error.status
-        : error instanceof SyntaxError
-          ? 400
-          : 500;
-    res
-      .status(status)
-      .json({
-        message: status === 500 ? "Internal server error" : error.message,
-      });
+        : error.code === 11000
+          ? 409
+          : ["ValidationError", "CastError"].includes(error.name)
+            ? 400
+            : error instanceof SyntaxError
+              ? 400
+              : 500;
+    res.status(status).json({
+      message:
+        status === 500
+          ? "Internal server error"
+          : status === 409
+            ? "Username or enrollment already exists"
+            : error.message,
+    });
   };
   app.use(errors);
   return app;

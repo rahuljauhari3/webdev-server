@@ -1,14 +1,16 @@
-# Kambaz HTTP server — A5
+# Kambaz HTTP server — A6
 
-Separate Express/TypeScript companion for `webdev-client`. Collections and sessions stay in process memory as required by Chapter 5.
+Separate Express/TypeScript companion for `webdev-client`. Kambaz collections, Lab 6 todos, and sessions persist in MongoDB through Mongoose and connect-mongo. Lab 5 exercises keep their original in-memory behavior.
 
 ## Run and test
 
-Node.js 22 or newer:
+Node.js 22.16 or newer:
 
 ```sh
 npm ci
 cp .env.example .env
+# Start MongoDB locally, or set DATABASE_CONNECTION_STRING to your Atlas URI.
+npm run seed
 npm run dev
 ```
 
@@ -36,8 +38,14 @@ Public reads support the assignment checker. Course/module/assignment writes req
 
 ## Render
 
-Create a free Node web service from this repository's `a5` branch. Build: `npm ci`; start: `npm start`; health check: `/lab5/welcome`. A `render.yaml` Blueprint is included.
+Create a free Node web service from this repository's `ch6` branch. Build: `npm ci`; start: `npm start`; health check: `/lab6/status`. A `render.yaml` Blueprint is included.
 
-Set `SERVER_ENV=production`, `CLIENT_URL` to the actual Vercel A5 branch origin, and a random `SESSION_SECRET`. Copy the actual Render HTTPS origin into the client's Vercel preview `NEXT_PUBLIC_HTTP_SERVER`, and redeploy the client. No guessed deployment URL is embedded in source.
+Set `SERVER_ENV=production`, `CLIENT_URL` to the actual Vercel ch6 branch origin, and a random `SESSION_SECRET`. Copy the actual Render HTTPS origin into the client's Vercel preview `NEXT_PUBLIC_HTTP_SERVER`, and redeploy the client. No guessed deployment URL is embedded in source.
 
-Changes and signups survive browser refresh but reset when the server restarts. In-memory sessions and classroom passwords are intended only for this assignment; Chapter 6 introduces a persistent database.
+Changes, signups, enrollments, and sessions survive server restarts. Keep SESSION_SECRET stable. Classroom plaintext passwords are only for this instructional app.
+
+Set DATABASE_CONNECTION_STRING to an Atlas URI with `/kambaz` as its database path. Create a new Render service for ch6; preserve the previous assignment service. Run `npm run seed` against the new database before grading. This inserts missing seed IDs without replacing existing documents. Tests use an isolated MongoDB process and do not touch your configured database. The first test run may download a MongoDB binary.
+
+Lab 6 adds `GET /lab6/status`, `GET/POST /lab6/todos`, `GET/PUT/DELETE /lab6/todos/:id`, and `?completed=true|false`. Users support `GET /api/users/:id`, `?role=`, and case-insensitive literal partial `?name=` searches. Duplicate usernames return 409; invalid schema data returns 400.
+
+No push, deployment, Atlas provisioning, or submission is performed by the local setup.

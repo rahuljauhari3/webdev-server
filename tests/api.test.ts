@@ -2,22 +2,46 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "../app";
 import type { Server } from "node:http";
-let server: Server;
-let base: string;
-before(async () => {
-  server = createApp().listen(0);
+import mongoose from "mongoose";
+import MongoStore from "connect-mongo";
+import { MongoMemoryServer } from "mongodb-memory-server";
+import { seedDatabase } from "../seed";
+let mongo: MongoMemoryServer;
+let store: MongoStore;
+async function startServer() {
+  store = MongoStore.create({
+    mongoUrl: process.env.DATABASE_CONNECTION_STRING!,
+  });
+  server = createApp(store).listen(0);
   await new Promise<void>((resolve) => server.once("listening", resolve));
   const address = server.address();
   if (!address || typeof address === "string")
-    throw new Error("Missing server address");
+    throw new Error("Missing address");
   base = `http://127.0.0.1:${address.port}`;
-});
-after(
-  () =>
-    new Promise<void>((resolve, reject) =>
+}
+async function stopServer() {
+  if (server)
+    await new Promise<void>((resolve, reject) =>
       server.close((e) => (e ? reject(e) : resolve())),
-    ),
-);
+    );
+  if (store) await store.close();
+}
+
+let server: Server;
+let base: string;
+before(async () => {
+  mongo = await MongoMemoryServer.create();
+  process.env.DATABASE_CONNECTION_STRING = mongo.getUri("kambaz_test");
+  process.env.SESSION_SECRET = "isolated-test-session-secret";
+  await mongoose.connect(process.env.DATABASE_CONNECTION_STRING);
+  await seedDatabase();
+  await startServer();
+});
+after(async () => {
+  await stopServer();
+  await mongoose.disconnect();
+  if (mongo) await mongo.stop();
+});
 async function request(
   path: string,
   method = "GET",
@@ -320,4 +344,190 @@ test("CORS permits the configured client with credentials", async () => {
     headers: { Origin: "https://untrusted.example" },
   });
   assert.equal(blocked.headers.get("access-control-allow-origin"), null);
+});
+
+test("Lab 6 reports Mongo and persists todo CRUD with completed filters", async () => {
+  const status = (await request("/lab6/status")).data;
+  assert.equal(status.mongo, true);
+  assert.match(status.note, /configured/);
+  const created = await request("/lab6/todos", "POST", {
+    title: "kambaz-a6-check-todo",
+  });
+  assert.equal(created.status, 201);
+  const id = created.data._id;
+  assert.equal(
+    (await request(`/lab6/todos/${id}`)).data.title,
+    "kambaz-a6-check-todo",
+  );
+  await request(`/lab6/todos/${id}`, "PUT", {
+    title: "Updated todo",
+    completed: true,
+    _id: "wrong",
+  });
+  assert.equal((await request(`/lab6/todos/${id}`)).data._id, id);
+  assert.ok(
+    (await request("/lab6/todos?completed=true")).data.some(
+      (t: { _id: string }) => t._id === id,
+    ),
+  );
+  assert.ok(
+    !(await request("/lab6/todos?completed=false")).data.some(
+      (t: { _id: string }) => t._id === id,
+    ),
+  );
+  assert.equal((await request("/lab6/todos?completed=invalid")).status, 400);
+  assert.equal((await request(`/lab6/todos/${id}`, "DELETE")).status, 200);
+  assert.equal((await request(`/lab6/todos/${id}`)).status, 404);
+});
+test("users support ID/role/literal name queries, edits, unique usernames and enrollment cleanup", async () => {
+  const faculty = await signin("faculty");
+  const created = await request(
+    "/api/users",
+    "POST",
+    {
+      username: "a6-user",
+      password: "test",
+      firstName: "Literal.*",
+      lastName: "Query",
+      role: "TA",
+    },
+    faculty,
+  );
+  assert.equal(created.status, 201);
+  const id = created.data._id;
+  assert.ok(!("password" in created.data));
+  assert.equal((await request(`/api/users/${id}`)).data.role, "TA");
+  assert.ok(
+    (await request("/api/users?role=TA")).data.every(
+      (u: { role: string }) => u.role === "TA",
+    ),
+  );
+  assert.equal((await request("/api/users?name=literal.*")).data.length, 1);
+  assert.equal((await request("/api/users?name=%5B")).data.length, 0);
+  assert.equal(
+    (
+      await request(
+        "/api/users",
+        "POST",
+        { username: "a6-user", password: "test" },
+        faculty,
+      )
+    ).status,
+    409,
+  );
+  await request(
+    `/api/users/${id}`,
+    "PUT",
+    { firstName: "Edited", email: "edited@example.com", role: "STUDENT" },
+    faculty,
+  );
+  assert.equal((await request(`/api/users/${id}`)).data.firstName, "Edited");
+  const cid = (await request("/api/courses")).data[0]._id;
+  await Promise.all([
+    request(`/api/users/${id}/courses/${cid}`, "POST", {}, faculty),
+    request(`/api/users/${id}/courses/${cid}`, "POST", {}, faculty),
+  ]);
+  assert.equal(
+    (await request(`/api/courses/${cid}/users`)).data.filter(
+      (u: { _id: string }) => u._id === id,
+    ).length,
+    1,
+  );
+  await request(
+    `/api/users/${id}/courses/${cid}`,
+    "DELETE",
+    undefined,
+    faculty,
+  );
+  assert.ok(
+    !(await request(`/api/courses/${cid}/users`)).data.some(
+      (u: { _id: string }) => u._id === id,
+    ),
+  );
+  await request(`/api/users/${id}/courses/${cid}`, "POST", {}, faculty);
+  await request(`/api/users/${id}`, "DELETE", undefined, faculty);
+  assert.equal((await request(`/api/users/${id}`)).status, 404);
+  assert.ok(
+    !(await request("/api/enrollments")).data.some(
+      (e: { user: string }) => e.user === id,
+    ),
+  );
+});
+test("records and sessions survive app restart and Mongo reconnect; seed preserves edits", async () => {
+  const faculty = await signin("faculty");
+  const course = (
+    await request("/api/courses", "POST", { name: "Restart course" }, faculty)
+  ).data;
+  const module = (
+    await request(
+      `/api/courses/${course._id}/modules`,
+      "POST",
+      { name: "Restart module" },
+      faculty,
+    )
+  ).data;
+  const assignment = (
+    await request(
+      `/api/courses/${course._id}/assignments`,
+      "POST",
+      { title: "Restart assignment", points: 25 },
+      faculty,
+    )
+  ).data;
+  const todo = (await request("/lab6/todos", "POST", { title: "Restart todo" }))
+    .data;
+  await request(
+    "/api/users/U4",
+    "PUT",
+    { firstName: "Persistent faculty" },
+    faculty,
+  );
+  await stopServer();
+  await mongoose.disconnect();
+  await mongoose.connect(process.env.DATABASE_CONNECTION_STRING!);
+  await seedDatabase();
+  await startServer();
+  assert.equal(
+    (await request("/api/users/profile", "GET", undefined, faculty)).data
+      .firstName,
+    "Persistent faculty",
+  );
+  assert.equal(
+    (await request(`/api/courses/${course._id}`)).data.name,
+    "Restart course",
+  );
+  assert.equal(
+    (await request(`/api/courses/${course._id}/modules`)).data[0]._id,
+    module._id,
+  );
+  assert.equal(
+    (await request(`/api/assignments/${assignment._id}`)).data.points,
+    25,
+  );
+  assert.equal(
+    (await request(`/lab6/todos/${todo._id}`)).data.title,
+    "Restart todo",
+  );
+  assert.ok(
+    (await request(`/api/courses/${course._id}/users`)).data.some(
+      (u: { _id: string }) => u._id === "U4",
+    ),
+  );
+  await request(`/api/modules/${module._id}`, "DELETE", undefined, faculty);
+  assert.equal(
+    (await request(`/api/courses/${course._id}/modules`)).data.length,
+    0,
+  );
+  await request(
+    `/api/assignments/${assignment._id}`,
+    "DELETE",
+    undefined,
+    faculty,
+  );
+  assert.equal(
+    (await request(`/api/courses/${course._id}/assignments`)).data.length,
+    0,
+  );
+  await request(`/api/courses/${course._id}`, "DELETE", undefined, faculty);
+  await request(`/lab6/todos/${todo._id}`, "DELETE");
 });

@@ -1,12 +1,12 @@
 services:
   - type: web
-    name: webdev-server
+    name: webdev-server-ch6
     runtime: node
     plan: free
-    branch: a5
+    branch: ch6
     buildCommand: npm ci
     startCommand: npm start
-    healthCheckPath: /lab5/welcome
+    healthCheckPath: /lab6/status
     envVars:
       - key: NODE_VERSION
         value: 22.16.0
@@ -16,3 +16,7 @@ services:
         sync: false
       - key: SESSION_SECRET
         generateValue: true
+      - key: DATABASE_CONNECTION_STRING
+        sync: false
+      - key: SERVER_URL
+        sync: false
