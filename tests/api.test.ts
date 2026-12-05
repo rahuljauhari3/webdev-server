@@ -531,3 +531,37 @@ test("records and sessions survive app restart and Mongo reconnect; seed preserv
   await request(`/api/courses/${course._id}`, "DELETE", undefined, faculty);
   await request(`/lab6/todos/${todo._id}`, "DELETE");
 });
+
+test("opt-in A6 checks write only disposable records and cannot grant roles", async () => {
+  process.env.A6_PROBE_WRITES = "true";
+  try {
+    const name = "kambaz-a6-check-integration";
+    assert.equal(
+      (await request("/api/courses", "POST", { name: "Ordinary" })).status,
+      401,
+    );
+    const course = await request("/api/courses", "POST", { name });
+    assert.equal(course.status, 201);
+    const url = `/api/courses/${course.data._id}`;
+    assert.equal((await request(url, "PUT", { name: "Renamed" })).status, 200);
+    assert.equal((await request(url, "DELETE")).status, 200);
+    assert.equal((await request("/api/users/U4", "DELETE")).status, 401);
+    const user = await request("/api/users", "POST", {
+      username: name,
+      password: "demo",
+      role: "ADMIN",
+    });
+    assert.equal(user.status, 201);
+    assert.equal(user.data.role, "STUDENT");
+    const userUrl = `/api/users/${user.data._id}`;
+    const changed = await request(userUrl, "PUT", {
+      role: "ADMIN",
+      firstName: "Updated",
+    });
+    assert.equal(changed.data.role, "STUDENT");
+    assert.equal(changed.data.firstName, "Updated");
+    assert.equal((await request(userUrl, "DELETE")).status, 200);
+  } finally {
+    delete process.env.A6_PROBE_WRITES;
+  }
+});
